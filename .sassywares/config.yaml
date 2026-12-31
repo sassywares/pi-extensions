@@ -1,0 +1,10 @@
+# Omit settings to inherit. Use config explain for current sources.
+scope: workspace
+git: {"repo":"workspace","remote":"https://github.com/sassywares/pi-extensions.git"}
+repos: {"pi-scoop":"main"}
+commit: {"branch":"new"}
+pr: {"merge":true}
+# Example override:
+# pr: { babysit: false }
+# repos: { api: main }
+# worktrees: { enabled: true, repos: { api: {} } }
