@@ -4,12 +4,13 @@ One caller: `sassywares/pi-scoop`, package `@sassywares/pi-scoop`. No workspace
 checkout, sibling, shared version, maintainer session, publish token or secondary
 tag-triggered workflow is part of verification.
 
-**Status: read-only workflow verified; npm bootstrap complete.** The [qualifying
+**Status: npm bootstrap complete; unattended publication not yet proven.** The [qualifying
 run](https://github.com/sassywares/pi-scoop/actions/runs/53146841282) supplied
 Scoop’s first published archive, `0.1.1`. Its npm tarball matches the tested
 archive, and [`v0.1.1`](https://github.com/sassywares/pi-scoop/tree/v0.1.1)
 points to the qualifying merge. The reusable verifier still cannot publish,
-tag, or request OIDC. The unattended release path is not active.
+tag, or request OIDC. The first unattended attempt stopped in read-only
+inspection; see the approved recovery below.
 
 ## Local proof (no credentials or network)
 
@@ -20,8 +21,8 @@ SCOOP_CHECKOUT=/absolute/path/to/pi-scoop python3 -B release/test_scoop.py
 ```
 
 Requires Python 3.11+ and npm. The fixtures copy the four shipped files into
-temporary directories, change the README and patch version twice and run the
-real offline pack step. The tests simulate Git history, push/PR metadata, HTTP,
+temporary directories, exercise fixed recovery and ordinary patch versions
+with README changes and run the real offline pack step. The tests simulate Git history, push/PR metadata, HTTP,
 registry, npm publish and tag writes. Author-merged PRs exercise a qualifying
 `publish` decision with SHA-512 integrity for both merge and squash commits,
 and an `internal-only` skip, without a reviews API fixture. Invalid push contexts, PR associations,
@@ -75,7 +76,7 @@ CI passes; no second reviewer, direct push, force push or bypass is needed.
   explicit matching 404s mean absence. A missing package allows a simulated
   first-publish decision, never an automated first write.
 
-## Production activation (separate authorization; pending)
+## Production activation (separate authorization required)
 
 1. Deliver only the reviewed public host changes, including
    `.github/workflows/publish-scoop.yml` and the matching `release/scoop.py`,
@@ -103,9 +104,10 @@ CI passes; no second reviewer, direct push, force push or bypass is needed.
    top-level `permissions: {}`. Its single call job uses
    `sassywares/pi-extensions/.github/workflows/publish-scoop.yml@<reviewed-40-hex-SHA>`
    with **contents: write, pull-requests: read, id-token: write** and nothing
-   else. No inputs, secrets or caller concurrency. Review the PR verifier's
-   host pin alongside the release pin; keep PR checks read-only. Do not
-   substitute a branch, tag, template placeholder or mutable action ref.
+   else. No inputs, secrets or caller concurrency. Pin the PR verifier and
+   release caller to the **same reviewed, merged host SHA**. Keep PR checks
+   read-only. Do not substitute a branch, tag, template placeholder or mutable
+   action ref.
 5. Prove the activation on GitHub.com before merging a release. Record the
    protected merge SHA, run URL and attempt, caller/host pins, actual job
    permissions, guard and gate success and `eligible=false`. Build, inspect,
@@ -120,6 +122,29 @@ CI passes; no second reviewer, direct push, force push or bypass is needed.
    npm latest, registry integrity, matching public tarball and lightweight
    `v<version>` tag at that merge. A clean Pi install from the exact registry
    version must expose both tools once. No other package participates.
+
+### Approved one-time recovery: leave 0.1.2 unpublished
+
+[Attempt 1](https://github.com/sassywares/pi-scoop/actions/runs/53163629510/attempts/1)
+for `72ff0eb2fdee30e2b1e1c7f6be04a3c57ae0c065` stopped on npm’s
+[reserved `0.0.0-stage` placeholder](https://docs.npmjs.com/staged-publishing/)
+in inspection. Both writers skipped; no deployment occurred. Only the exact
+Scoop stub with `stub: true` and valid SHA-512 integrity is excluded from
+stable version ordering. It cannot be `latest` or replace the bootstrap.
+
+Do not retry that run, publish `0.1.2` or create `v0.1.2`. The original standalone
+internal activation proof still applies because the wrapper is unchanged.
+After the host fix merges, **one qualifying Scoop PR** may update both pins
+to that same merged host SHA and include the shipped change and `0.1.3`
+patch bump. Follow step 6; no manual publication.
+
+The PR guard accepts only `0.1.3` for a qualifying change from `0.1.2`.
+At and after merge, recovery must use that exact `0.1.2` release commit and
+requires `0.1.2` absent from npm versions and dist-tag values and an explicit
+404 for `v0.1.2`. The pinned `0.1.1` package integrity and original merge tag
+must still match, including during tag repair. Only a new publication requires
+`latest` to remain `0.1.1`. After `v0.1.3` is confirmed, subsequent releases
+follow normal predecessor policy.
 
 ### Trust boundaries and hosted checks
 
@@ -176,9 +201,9 @@ registry state, public bytes and refs again before creating or confirming a tag.
   integrity before tagging. The privileged helper polls read-only after a
   successful publish for up to 15 minutes; conflicts and malformed responses
   stop immediately. On timeout, reconcile without issuing another publish.
-- A new write needs the exact base version as npm latest with valid package
-  metadata and integrity, plus its lightweight tag pointing to the version's
-  original release commit. A failed tag therefore blocks queued advancement.
+- Outside the one-time recovery, a new write needs the exact base version
+  as npm latest with valid package metadata and integrity, plus its lightweight
+  tag pointing to the version's original release commit. A failed tag therefore blocks queued advancement.
   Reconcile in merge order; monitor cancellations and queue overflow.
 - For an already published target, verify its exact version, SRI and original
   merge commit (also check npm gitHead if present). Re-run **all jobs on

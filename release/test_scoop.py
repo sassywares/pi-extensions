@@ -146,7 +146,7 @@ class Responses(unittest.TestCase):
             sleep.assert_not_called()
 
 
-class Release(unittest.TestCase):
+class ReleaseFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
@@ -154,9 +154,8 @@ class Release(unittest.TestCase):
         cls.root = Path(tmp.name)
         checkout = Path(os.environ['SCOOP_CHECKOUT'])
         cls.files = {p: (checkout / p).read_bytes() for p in scoop.FILES}
-        cls.old = cls.files['package.json']
-        pkg = json.loads(cls.old)
-        cls.base = pkg['version']
+        pkg = json.loads(cls.files['package.json'])
+        cls.old = json.dumps(pkg | {'version': cls.base}).encode()
         a, b, c = scoop.version(cls.base)
         cls.target, cls.next = f'{a}.{b}.{c+1}', f'{a}.{b}.{c+2}'
         cls.files['README.md'] += b'\nFixture change\n'
@@ -190,15 +189,15 @@ class Release(unittest.TestCase):
                     'HOST_REF': f'{scoop.HOST}/.github/workflows/release.yml@{HOST}',
                     'GITHUB_WORKFLOW_REF': f'{scoop.REPO}/.github/workflows/release.yml@refs/heads/main',
                     'RUNNER_TEMP': str(self.root), 'PUBLISH': 'false', 'BASE': self.base, 'TARGET': self.target,
-                    'BASE_SHA': BASE_SHA, 'INTEGRITY': self.integrity, 'SMOKED': self.integrity}
+                    'BASE_SHA': self.base_sha, 'INTEGRITY': self.integrity, 'SMOKED': self.integrity}
         self.pull = {'merged_at': 'merged', 'number': 1, 'head': {'sha': TIP}, 'user': {'id': 1},
                      'base': {'ref': 'main', 'repo': self.event['repository'], 'sha': BEFORE},
                      'merge_commit_sha': SHA, 'merged_by': {'id': 1}}
         self.pulls = [self.pull]
         self.parents = (BEFORE, TIP)
-        self.versions = {self.base: published(self.base, scoop.digest(b'prior'), BASE_SHA)}
+        self.versions = {self.base: published(self.base, scoop.digest(b'prior'), self.base_sha)}
         self.registry = {'name': scoop.PACKAGE, 'versions': self.versions, 'dist-tags': {'latest': self.base}}
-        self.tags = {self.base: ref(self.base, BASE_SHA)}
+        self.tags = {self.base: ref(self.base, self.base_sha)}
         self.tree = SHA
         self.new = dict(self.files)
         self.paths = b'README.md\0package.json\0'
@@ -241,10 +240,10 @@ class Release(unittest.TestCase):
             return self.paths
         if cmd == 'log':
             self.assertIn('--first-parent', args)
-            return f'{BEFORE}\n{BASE_SHA}\n'.encode()
+            return f'{BEFORE}\n{self.base_sha}\n'.encode()
         self.assertEqual(cmd, 'show')
         rev, path = args[0].split(':')
-        return self.old if rev in (BEFORE, BASE_SHA) else self.new[path]
+        return self.old if rev in (BEFORE, self.base_sha) else self.new[path]
 
     def request(self, url, data=None, *, budget=None):
         if budget:
@@ -267,10 +266,40 @@ class Release(unittest.TestCase):
         scoop.guard()
         if self.outputs['eligible'] == 'true':
             self.assertEqual((self.outputs['base'], self.outputs['target'], self.outputs['base_sha']),
-                             (self.base, self.target, BASE_SHA))
+                             (self.base, self.target, self.base_sha))
             scoop.smoked()
             scoop.reconcile('inspect')
         return self.outputs['decision']
+
+    def add_stage(self):
+        stage = '0.0.0-stage'
+        self.versions[stage] = {'name': scoop.PACKAGE, 'version': stage, 'stub': True,
+                                'dist': {'integrity': scoop.digest(b'stub')}}
+        return stage
+
+
+class Release(ReleaseFixture):
+    base = '0.1.3'  # Ordinary releases after the one-time gap.
+    base_sha = BASE_SHA
+
+    def test_only_valid_stage_stub_is_ignored(self):
+        stage = self.add_stage()
+        stub = self.versions[stage]
+        self.assertEqual(self.dry_run(), 'publish')
+        for bad in [None, [], {}, {k: v for k, v in stub.items() if k != 'stub'},
+                    *(stub | change for change in [{'name': 'other'}, {'version': '0.0.0'}, {'stub': 1},
+                                                  {'stub': False}, {'dist': {}}, {'dist': None}])]:
+            with self.subTest(bad=bad), patch.dict(self.versions, {stage: bad}), self.assertRaises(ValueError):
+                scoop.reconcile('inspect')
+        for key in ['0.0.0-beta', '0.0.0-stage.1', '01.0.0', 'bad', self.next]:
+            with patch.dict(self.versions, {key: stub | {'version': key}}), self.assertRaises(ValueError):
+                scoop.reconcile('inspect')
+        with patch.dict(self.registry['dist-tags'], latest=stage), self.assertRaises(ValueError):
+            scoop.reconcile('inspect')
+        del self.versions[self.base]
+        self.registry['dist-tags']['latest'] = stage
+        with self.assertRaises(ValueError):
+            scoop.reconcile('inspect')
 
     def test_solo_merge_or_squash_publish_decision_only(self):
         for method, parents in [('merge', (BEFORE, TIP)), ('squash', (BEFORE,))]:
@@ -514,6 +543,130 @@ class Release(unittest.TestCase):
         self.assertEqual(self.npm.call_count, 2)
         self.assertEqual(self.tags[self.target], ref(self.target, SHA))
         self.assertEqual(self.registry['dist-tags']['latest'], self.next)
+
+
+class Recovery(ReleaseFixture):
+    base = '0.1.2'
+    base_sha = '72ff0eb2fdee30e2b1e1c7f6be04a3c57ae0c065'
+    original = '56399436a48dd1cbf5312ab1cb5f444d655db98e'
+    sri = 'sha512-RKyWv3BWRFZwGSTyjhnjADeNU530IBCuzzk+zSRIXAE3xo2im2ucO5d+Ml3va0m0qgrJJkroJNp65NmKF7eLlA=='
+
+    def setUp(self):
+        super().setUp()
+        del self.versions[self.base], self.tags[self.base]
+        self.versions['0.1.1'] = published('0.1.1', self.sri, self.original)
+        self.tags['0.1.1'] = ref('0.1.1', self.original)
+        self.registry['dist-tags']['latest'] = '0.1.1'
+        self.add_stage()
+        os.environ.update(PUBLISH='true', DECISION='publish')
+
+    def test_premerge_only_allows_the_recovery_patch(self):
+        self.event_file.write_text(json.dumps({'pull_request': self.pull}))
+        os.environ['GITHUB_EVENT_NAME'] = 'pull_request'
+        scoop.guard(pr=True)
+        self.assertEqual(self.outputs, dict(eligible='true', base='0.1.2', target='0.1.3', base_sha=''))
+        pkg = json.loads(self.old)
+        for base, target, error in [('0.1.2', '0.2.0', 'may only advance'),
+                                    ('0.1.2', '1.0.0', 'may only advance'),
+                                    ('0.1.1', '0.1.2', 'must remain unpublished')]:
+            self.outputs.clear()
+            self.old = json.dumps(pkg | {'version': base}).encode()
+            self.new['package.json'] = json.dumps(pkg | {'version': target}).encode()
+            with self.subTest(base=base, target=target), self.assertRaisesRegex(ValueError, error):
+                scoop.guard(pr=True)
+            self.assertFalse(self.outputs)
+
+    def test_exact_merge_publish_once_then_tag_and_historical_repair(self):
+        del self.versions['0.1.1']['gitHead']  # Optional for a tarball publish.
+        self.assertEqual(self.dry_run(), 'publish')
+        self.assertEqual(self.outputs['target'], '0.1.3')
+        self.npm.side_effect = self.simulate_publish
+        with patch.object(scoop, 'request', wraps=self.request) as reads:
+            scoop.reconcile('publish')
+            for number in ('0.1.1', '0.1.2'):
+                self.assertTrue(any(c.args == (scoop.TAG_URL + number,) and callable(c.kwargs['budget'])
+                                    for c in reads.call_args_list))
+        self.assertEqual(self.dry_run(), 'tag')
+        scoop.reconcile('publish')
+        scoop.reconcile('tag')
+        self.assertEqual(self.dry_run(), 'done')
+        self.assertEqual(self.tags[self.target], ref(self.target, SHA))
+        del self.tags[self.target]
+        self.versions[self.next] = published(self.next, self.next_integrity, NEXT_SHA)
+        self.registry['dist-tags']['latest'] = self.next
+        scoop.reconcile('tag')
+        self.assertEqual(self.dry_run(), 'done')
+        self.assertEqual(self.registry['dist-tags']['latest'], self.next)
+        self.npm.assert_called_once()
+        self.assertNotIn(self.base, self.tags)
+        self.assertNotIn(self.base, self.versions)
+
+    def test_conflicts_stop_before_publish_tag_and_confirmation(self):
+        prior = self.versions['0.1.1']
+        for state, action in [('publish', 'publish'), ('tag', 'tag'), ('done', 'tag')]:
+            if state == 'tag':
+                self.simulate_publish()
+            if state == 'done':
+                self.tags[self.target] = ref(self.target, SHA)
+            for mapping, change in [
+                (os.environ, {'BASE_SHA': BEFORE}),
+                (self.versions, {self.base: published(self.base, self.sri, self.base_sha)}),
+                (self.registry['dist-tags'], {'other': self.base}),
+                (self.tags, {self.base: ref(self.base, self.base_sha)}),
+                (self.tags, {self.base: {}}),
+                (self.tags, {'0.1.1': ref('0.1.1', BEFORE)}),
+                (self.tags, {'0.1.1': scoop.MISSING}),
+                (prior, {'name': 'other'}), (prior, {'gitHead': BEFORE}),
+                (prior, {'dist': {'integrity': scoop.digest(b'wrong')}}),
+                (self.tags, {self.target: ref(self.target, BEFORE)}),
+            ]:
+                with self.subTest(state=state, change=change), patch.dict(mapping, change), self.assertRaises(ValueError):
+                    scoop.reconcile(action)
+        self.npm.assert_not_called()
+        self.download.assert_not_called()
+
+    def test_skipped_version_appearing_during_polling_stops_after_one_publish(self):
+        self.assertEqual(self.dry_run(), 'publish')
+        self.npm.side_effect = None  # Succeeds while the registry still shows only the bootstrap and stub.
+        elapsed = 0
+
+        def advance(delay):
+            nonlocal elapsed
+            elapsed += delay
+            self.simulate_publish()
+            self.versions[self.base] = published(self.base, self.sri, self.base_sha)
+
+        self.sleep.side_effect = advance
+        with patch.object(scoop.time, 'monotonic', side_effect=lambda: elapsed), \
+                patch.object(scoop, 'request', wraps=self.request) as requests, \
+                self.assertRaisesRegex(ValueError, r'0\.1\.2 is not absent'):
+            scoop.reconcile('publish')
+
+        self.npm.assert_called_once()
+        self.assertEqual(self.npm.call_args.args[0][:3], ['npm', 'publish', str(self.archive)])
+        self.sleep.assert_called_once_with(5)
+        self.download.assert_not_called()
+        self.assertFalse(any(c.args[0] == scoop.API + 'git/refs' for c in requests.call_args_list))
+        self.assertNotIn(self.target, self.tags)
+
+    def test_no_other_target_skew_or_retry(self):
+        for change in [dict(TARGET='0.2.0'), dict(BASE='0.1.1', BASE_SHA=self.original),
+                       dict(BASE='0.1.1', BASE_SHA=self.original, TARGET=self.base)]:
+            with self.subTest(change=change), patch.dict(os.environ, change), self.assertRaises(ValueError):
+                scoop.reconcile('publish')
+        with patch.object(self, 'registry', scoop.MISSING), self.assertRaises(ValueError):
+            scoop.reconcile('publish')
+        with patch.dict(self.versions, {'0.1.4': published('0.1.4', self.next_integrity, NEXT_SHA)}), \
+                patch.dict(self.registry['dist-tags'], latest='0.1.4'), self.assertRaises(ValueError):
+            scoop.reconcile('publish')
+        with patch.dict(self.tags, {self.target: ref(self.target, SHA)}), self.assertRaises(ValueError):
+            scoop.reconcile('publish')
+        self.npm.assert_not_called()
+        self.npm.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            scoop.reconcile('publish')
+        self.npm.assert_called_once()
+        self.sleep.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -29,6 +29,11 @@ REQUEST_TIMEOUT = 20
 PACKUMENT = REGISTRY + '@sassywares%2fpi-scoop'
 TAG_URL = API + 'git/ref/tags/v'
 MISSING = object()
+STAGE = '0.0.0-stage'
+SKIPPED = '0.1.2'
+RECOVERY = (SKIPPED, '72ff0eb2fdee30e2b1e1c7f6be04a3c57ae0c065', '0.1.3')
+BOOTSTRAP_SHA = '56399436a48dd1cbf5312ab1cb5f444d655db98e'
+BOOTSTRAP_SRI = 'sha512-RKyWv3BWRFZwGSTyjhnjADeNU530IBCuzzk+zSRIXAE3xo2im2ucO5d+Ml3va0m0qgrJJkroJNp65NmKF7eLlA=='
 
 
 def require(ok, reason):
@@ -169,6 +174,8 @@ def classify(paths, old, new):
     a, b, c = version(base)
     require(version(target) in {(a + 1, 0, 0), (a, b + 1, 0), (a, b, c + 1)},
             'missing or mismatched major/minor/patch bump')
+    require(target != SKIPPED, f'{SKIPPED} must remain unpublished')
+    require(base != SKIPPED or target == RECOVERY[2], f'{SKIPPED} may only advance to {RECOVERY[2]}')
     return base, target
 
 
@@ -263,10 +270,11 @@ def check_integrity(value):
             'malformed SHA-512 integrity')
 
 
-def published(versions, number, commit=None):
+def published(versions, number, commit=None, *, stub=False):
     item = versions.get(number)
     require(isinstance(item, dict) and item.get('name') == PACKAGE and item.get('version') == number
             and isinstance(item.get('dist'), dict), 'wrong registry version or identity')
+    require(item.get('stub', False) is stub, 'unexpected registry stub')
     # npm may omit gitHead for tarball publishes from a clean directory. Never
     # substitute it for the original protected merge + artifact binding.
     if commit and 'gitHead' in item:
@@ -279,25 +287,44 @@ def published(versions, number, commit=None):
 def decide(registry, tag, sha, base, base_sha, target, integrity, dry, *, budget=None):
     if tag is not MISSING:
         check_tag(tag, target, sha)
+    require(target != SKIPPED, '0.1.2 must remain unpublished')
+    recovery = base == SKIPPED or target == RECOVERY[2]
+    if recovery:
+        require((base, base_sha, target) == RECOVERY, 'unexpected recovery history or target')
     if registry is MISSING:
-        require(dry and tag is MISSING, 'missing npm package; bootstrap or reconcile manually')
+        require(dry and not recovery and tag is MISSING, 'missing npm package; bootstrap or reconcile manually')
         return 'publish'
     require(isinstance(registry, dict) and registry.get('name') == PACKAGE
             and isinstance(registry.get('versions'), dict) and isinstance(registry.get('dist-tags'), dict),
             'wrong registry package or shape')
     versions = registry['versions']
-    latest = registry['dist-tags'].get('latest')
-    require(isinstance(latest, str) and latest in versions
-            and all(version(v) <= version(latest) for v in versions), 'registry latest skew')
-    if target in versions:
-        require(published(versions, target, sha) == integrity, 'duplicate version: integrity conflict')
-        if latest != target:
-            published(versions, latest)
-        return 'tag' if tag is MISSING else 'done'
-    require(tag is MISSING and latest == base, 'registry/tag version skew')
-    published(versions, base, base_sha)
-    check_tag(request(TAG_URL + base, budget=budget), base, base_sha)
-    return 'publish'
+    dist_tags = registry['dist-tags']
+    latest = dist_tags.get('latest')
+    require(isinstance(latest, str) and latest in versions, 'registry latest skew')
+    newest = version(latest)
+    if STAGE in versions:
+        published(versions, STAGE, stub=True)  # Validate the placeholder before excluding it.
+    require(all(version(v) <= newest for v in versions if v != STAGE), 'registry latest skew')
+
+    # This gap is tied to one first-parent merge. Recheck it even on tag repair.
+    if recovery:
+        require(SKIPPED not in versions and all(isinstance(v, str) and v != SKIPPED for v in dist_tags.values())
+                and request(TAG_URL + SKIPPED, budget=budget) is MISSING, '0.1.2 is not absent')
+    new_release = target not in versions
+    if recovery or new_release:
+        prior, commit = ('0.1.1', BOOTSTRAP_SHA) if recovery else (base, base_sha)
+        if new_release:
+            require(tag is MISSING and latest == prior, 'registry/tag version skew')
+        prior_sri = published(versions, prior, commit)
+        if recovery:
+            require(prior_sri == BOOTSTRAP_SRI, 'bootstrap integrity conflict')
+        check_tag(request(TAG_URL + prior, budget=budget), prior, commit)
+    if new_release:
+        return 'publish'
+    require(published(versions, target, sha) == integrity, 'duplicate version: integrity conflict')
+    if latest != target:
+        published(versions, latest)
+    return 'tag' if tag is MISSING else 'done'
 
 
 def installable(number, integrity, *, budget=None):
