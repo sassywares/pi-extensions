@@ -1,0 +1,138 @@
+name: Verify reviewed Scoop release
+on:
+  workflow_call:
+    outputs:
+      eligible:
+        value: ${{ jobs.guard.outputs.eligible }}
+      base:
+        value: ${{ jobs.guard.outputs.base }}
+      base_sha:
+        value: ${{ jobs.guard.outputs.base_sha }}
+      target:
+        value: ${{ jobs.guard.outputs.target }}
+      decision:
+        value: ${{ jobs.inspect.outputs.decision }}
+      integrity:
+        value: ${{ jobs.inspect.outputs.integrity }}
+      artifact_id:
+        value: ${{ jobs.inspect.outputs.artifact_id }}
+      identity:
+        value: ${{ jobs.inspect.outputs.identity }}
+permissions: {}
+concurrency:
+  group: release-${{ github.repository }}
+  queue: max
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.policy.outputs.eligible }}
+      base: ${{ steps.policy.outputs.base }}
+      base_sha: ${{ steps.policy.outputs.base_sha }}
+      target: ${{ steps.policy.outputs.target }}
+    steps:
+      - &host
+        name: Load policy at the reusable workflow's own commit
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: host
+          sparse-checkout: /release/scoop.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - &source
+        name: Read exact merged tree and first-parent version history
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check protected merge, reviewed tree and package bump
+        id: policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTECTED: ${{ github.ref_protected }}
+          HOST_REF: ${{ job.workflow_ref }}
+          HOST_SHA: ${{ job.workflow_sha }}
+        run: python3 -I host/release/scoop.py guard
+
+  build:
+    needs: guard
+    if: needs.guard.outputs.eligible == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      integrity: ${{ steps.pack.outputs.integrity }}
+      smoked: ${{ steps.smoked.outputs.integrity }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - *host
+      - *source
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - name: Pack once before product tests and record SHA-512
+        id: pack
+        env:
+          TARGET: ${{ needs.guard.outputs.target }}
+        run: python3 -I host/release/scoop.py pack
+      - name: Test Scoop and smoke the selected archive
+        working-directory: source
+        env:
+          SCOOP_INTEGRITY: ${{ steps.pack.outputs.integrity }}
+        run: bash test/verify.sh "$RUNNER_TEMP/bundle/scoop.tgz"
+      - name: Confirm unchanged smoke archive
+        id: smoked
+        env:
+          INTEGRITY: ${{ steps.pack.outputs.integrity }}
+        run: python3 -I host/release/scoop.py smoked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: upload
+        with:
+          name: scoop-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bundle/scoop.tgz
+          if-no-files-found: error
+
+  inspect:
+    needs: [guard, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      integrity: ${{ steps.check.outputs.integrity }}
+      decision: ${{ steps.check.outputs.decision }}
+      artifact_id: ${{ needs.build.outputs.artifact_id }}
+      identity: ${{ github.repository }}:${{ github.run_id }}:${{ github.run_attempt }}:${{ github.sha }}
+    steps:
+      - *host
+      - *source
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/bundle
+      - name: Compare smoke digest and Git blobs, check npm and tags, report decision
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.guard.outputs.base }}
+          BASE_SHA: ${{ needs.guard.outputs.base_sha }}
+          TARGET: ${{ needs.guard.outputs.target }}
+          PUBLISH: 'false'
+          INTEGRITY: ${{ needs.build.outputs.integrity }}
+          SMOKED: ${{ needs.build.outputs.smoked }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+        run: |
+          test -n "$ARTIFACT_ID"
+          python3 -I host/release/scoop.py inspect
