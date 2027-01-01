@@ -1,4 +1,4 @@
-name: Verify reviewed Scoop release
+name: Verify Scoop release
 on:
   workflow_call:
     outputs:
@@ -54,7 +54,7 @@ jobs:
           path: source
           fetch-depth: 0
           persist-credentials: false
-      - name: Check protected merge, reviewed tree and package bump
+      - name: Check protected merge, PR head tree and package bump
         id: policy
         env:
           GH_TOKEN: ${{ github.token }}

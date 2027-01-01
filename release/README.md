@@ -20,10 +20,11 @@ SCOOP_CHECKOUT=/absolute/path/to/pi-scoop python3 -B release/test_scoop.py
 Requires Python 3.11+ and npm. The fixtures copy the four shipped files into
 temporary directories, change the README and patch version twice and run the
 real offline pack step. The tests simulate Git history, push/PR metadata, HTTP,
-registry, npm publish and tag writes. Expect a qualifying `publish` decision
-with SHA-512 integrity, an `internal-only` skip, rejected bad bumps, reviews,
-trees, archives, digests and responses, and a simulated failed tag blocking the
-next publish until repaired. The historical repair leaves latest unchanged.
+registry, npm publish and tag writes. Author-merged PRs exercise a qualifying
+`publish` decision with SHA-512 integrity for both merge and squash commits,
+and an `internal-only` skip, without a reviews API fixture. Invalid push contexts, PR associations,
+trees, bumps, archives, digests and responses fail. A simulated failed tag
+blocks the next publish until repaired. Historical repair leaves latest unchanged.
 These tests do not run GitHub Actions, Pi, npm publish or GitHub writes.
 
 ## Public delivery and read-only activation (pending)
@@ -43,19 +44,23 @@ These tests do not run GitHub Actions, Pi, npm publish or GitHub writes.
    `PUBLIC_REVIEWED_HOST_COMMIT` in both outputs with **the same verified SHA**.
    Review the resulting diff and check the pins together on every update.
    Do not install a template verbatim. No floating refs or inherited secrets.
-3. Require **Verify Scoop / verify** on protected main, up-to-date branches,
-   final-head approval and review of CI changes. No force pushes, direct pushes
-   or bypass merges. The required read-only job checks the PR merge tree
-   against the event base with the pinned policy **before** product tests.
-   The post-merge caller grants only contents and pull-requests read.
+3. Protect Scoop main with an active default-branch ruleset with **no bypass
+   actors**, including administrators. Require a PR, an up-to-date branch and
+   the **verify** check from GitHub Actions (**Verify Scoop / verify**). The read-only job
+   checks the PR merge tree against the event base with the pinned policy
+   **before** product tests. Inspect CI changes carefully. An authorized
+   maintainer may merge their own PR after the required check passes; no
+   second reviewer is required. Never bypass protection, push directly or
+   force-push. The post-merge caller grants only contents and pull-requests read.
 4. Collect hosted evidence before considering production: public host SHA and
    caller pins, the activation merge's internal skip, a qualifying protected
    push with matching pre-smoke, post-smoke and inspected SRI, and a forced
    bad-bump PR failing the required check without merging. Record run URLs,
    attempts, merge SHAs, artifact ID, output decisions and actual permissions.
-   Verify the hosted job/host context fields, API visibility of final approval,
-   artifact download and queue behavior. No locally simulated result substitutes
-   for these checks. Stop on any mismatch.
+   Confirm the active default-branch ruleset has no bypass actors. Verify the
+   required check's source and enforcement, protected merge, hosted job/host
+   context fields, artifact download and queue behavior.
+   No locally simulated result substitutes for these checks. Stop on any mismatch.
 
 ## Workspace agent: one product PR, then observe
 
@@ -68,12 +73,15 @@ These tests do not run GitHub Actions, Pi, npm publish or GitHub writes.
   package contract or update/review the shared policy first.
 - Run `bash test/verify.sh` in a clean product checkout (public npm reads for
   the pinned Pi install). Inspect the package and PR diff. Recheck the bump
-  against latest main and obtain approval on the final head. Squash or merge
-  one PR per push; its tree must equal the reviewed PR tree.
-- Follow **Release Scoop** for the exact merge SHA. The guard reuses the same
-  bump validator, checks caller, protected push, associated PR, approval and
-  tree, then identifies the first-parent commit introducing the prior version,
-  not an intervening internal merge. Internal changes stop at the guard.
+  against latest main and wait for required CI on the up-to-date branch.
+  Squash or merge one PR per push through the protected merge path.
+- Follow **Release Scoop** for the exact merge SHA. The guard checks the caller
+  and protected main push, binds the merge to exactly one merged PR and the
+  previous main tip as first parent, and requires the exact PR head tree.
+  It relies on GitHub to enforce required CI and merge permissions; the
+  protected-ref flag alone cannot prove no bypass occurred. The guard reuses
+  the bump validator. Internal changes stop here. For releases it finds the
+  first-parent commit introducing the prior version, not an internal merge.
 - Build packs once without scripts before product tests. It records SHA-512,
   passes the fixed runner-temp `bundle/scoop.tgz` to the Pi smoke test, checks
   the digest again and uploads only that path. A fresh inspector downloads
@@ -106,8 +114,8 @@ lightweight tag target and fresh registry installation afterward.
 
 ## Stop and reconcile
 
-- Fix a bad version on the same open PR, update from main, rerun required CI
-  and renew approval. If a mistake reached main, stop queued release work.
+- Fix a bad version on the same open PR, update from main and rerun required
+  CI before merging. If a mistake reached main, stop queued release work.
   Establish the last confirmed package/tag pair and whether the bad version
   exists. Never overwrite a published version. For an unpublished mismatch,
   obtain a separately reviewed recovery restoring the known-good baseline
@@ -124,7 +132,7 @@ lightweight tag target and fresh registry installation afterward.
   original release commit. A failed tag therefore blocks queued advancement.
   Reconcile in merge order; monitor cancellations and queue overflow.
 - For an already published target, verify its exact version, SRI and original
-  reviewed commit (also check npm gitHead if present). Re-run **all jobs on
+  merge commit (also check npm gitHead if present). Re-run **all jobs on
   the original run** only after authorization, retaining the original SHA and
   comparing the newly verified archive to the original evidence. A matching
   tag is a no-op. A missing tag can be created even when latest is newer;

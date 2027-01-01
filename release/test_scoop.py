@@ -98,14 +98,15 @@ class Release(unittest.TestCase):
                     'BASE_SHA': BASE_SHA, 'INTEGRITY': self.integrity, 'SMOKED': self.integrity}
         self.pull = {'merged_at': 'merged', 'number': 1, 'head': {'sha': TIP}, 'user': {'id': 1},
                      'base': {'ref': 'main', 'repo': self.event['repository'], 'sha': BEFORE},
-                     'merge_commit_sha': SHA}
+                     'merge_commit_sha': SHA, 'merged_by': {'id': 1}}
+        self.pulls = [self.pull]
+        self.parents = (BEFORE, TIP)
         self.versions = {self.base: published(self.base, scoop.digest(b'prior'), BASE_SHA)}
         self.registry = {'name': scoop.PACKAGE, 'versions': self.versions, 'dist-tags': {'latest': self.base}}
         self.tags = {self.base: ref(self.base, BASE_SHA)}
         self.tree = SHA
         self.new = dict(self.files)
         self.paths = b'README.md\0package.json\0'
-        self.reviews = [{'state': 'APPROVED', 'user': {'id': 2}, 'commit_id': TIP}]
         self.outputs = {}
         self.enterContext(patch.dict(os.environ, self.env, clear=True))
         self.enterContext(patch.object(scoop, 'git', self.git))
@@ -115,7 +116,7 @@ class Release(unittest.TestCase):
 
     def git(self, cmd, *args):
         if cmd == 'rev-list':
-            return f'{SHA} {BEFORE} {TIP}'.encode()
+            return ' '.join((SHA, *self.parents)).encode()
         if cmd == 'rev-parse':
             return SHA.encode()
         if cmd == 'diff':
@@ -138,9 +139,8 @@ class Release(unittest.TestCase):
             return self.tags[number]
         if url.startswith(scoop.TAG_URL):
             return self.tags.get(url.removeprefix(scoop.TAG_URL), scoop.MISSING)
-        return {scoop.API + f'commits/{SHA}/pulls': [self.pull],
+        return {scoop.API + f'commits/{SHA}/pulls': self.pulls,
                 scoop.API + f'git/commits/{TIP}': {'tree': {'sha': self.tree}},
-                scoop.API + 'pulls/1/reviews?per_page=100': self.reviews,
                 scoop.PACKUMENT: self.registry}[url]
 
     def dry_run(self):
@@ -152,10 +152,13 @@ class Release(unittest.TestCase):
             scoop.reconcile('inspect')
         return self.outputs['decision']
 
-    def test_qualifying_publish_decision_only(self):
-        self.assertEqual(self.dry_run(), 'publish')
-        self.assertEqual(self.outputs['integrity'], self.integrity)
-        print('dry run:', self.outputs)
+    def test_solo_merge_or_squash_publish_decision_only(self):
+        for method, parents in [('merge', (BEFORE, TIP)), ('squash', (BEFORE,))]:
+            with self.subTest(method=method), patch.object(self, 'parents', parents):
+                self.outputs.clear()
+                self.assertEqual(self.dry_run(), 'publish')
+                self.assertEqual(self.outputs['integrity'], self.integrity)
+                print(f'{method} dry run:', self.outputs)
         with self.assertRaisesRegex(ValueError, 'disabled'):
             scoop.reconcile('publish')
         self.registry = scoop.MISSING
@@ -164,7 +167,7 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'bootstrap'):
             scoop.reconcile('publish')
 
-    def test_internal_only(self):
+    def test_solo_merge_internal_only(self):
         self.paths = b'test/verify.sh\0.github/workflows/verify.yml\0'
         self.new['package.json'] = self.old
         self.assertEqual(self.dry_run(), 'internal-only')
@@ -199,17 +202,24 @@ class Release(unittest.TestCase):
             scoop.manifest(b'{"version":"0.0.1","version":"0.0.2"}')
         self.assertNotIn('decision', self.outputs)
 
-    def test_caller_review_and_source_skew(self):
+    def test_caller_and_protected_merge_binding(self):
         for field in ('GITHUB_SHA', 'GITHUB_WORKFLOW_REF', 'HOST_REF', 'GITHUB_REPOSITORY', 'PROTECTED'):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 scoop.context(self.env | {field: 'wrong'}, self.event)
+        with self.assertRaisesRegex(ValueError, 'protected'):
+            scoop.context(self.env, self.event | {'forced': True})
+        with patch.object(self, 'parents', (TIP,)), self.assertRaises(ValueError):
+            scoop.guard()
+        for pulls in ([], [self.pull, self.pull]):
+            with patch.object(self, 'pulls', pulls), self.assertRaisesRegex(ValueError, 'exactly one'):
+                scoop.guard()
+        for change in ({'merged_at': None}, {'merge_commit_sha': TIP}, {'head': {'sha': BEFORE}}):
+            with patch.dict(self.pull, change), self.assertRaisesRegex(ValueError, 'wrong merged PR'):
+                scoop.guard()
         self.tree = TIP
         with self.assertRaisesRegex(ValueError, 'tree skew'):
-            self.dry_run()
-        self.tree = SHA
-        self.reviews = []
-        with self.assertRaisesRegex(ValueError, 'approval'):
-            self.dry_run()
+            scoop.guard()
+        self.assertFalse(self.outputs)
 
     def test_malformed_archive_tampering_and_version_skew(self):
         with self.assertRaises(OSError):

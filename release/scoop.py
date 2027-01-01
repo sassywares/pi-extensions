@@ -90,7 +90,8 @@ def context(env, event):
     return before, sha
 
 
-def reviewed(before, sha):
+def check_merged_pr(before, sha):
+    # Protected main enforces required CI; bind this push to the exact PR tree.
     head, *parents = git('rev-list', '--parents', '-1', 'HEAD').decode().split()
     require(head == sha and len(parents) in (1, 2) and parents[0] == before,
             'push must contain one squash or merge commit from the expected base')
@@ -103,10 +104,6 @@ def reviewed(before, sha):
             and (len(parents) == 1 or parents[1] == tip), 'wrong merged PR')
     tree = request(API + f'git/commits/{tip}')['tree']['sha']
     require(tree == git('rev-parse', 'HEAD^{tree}').decode().strip(), 'PR tree skew; update before merge')
-    reviews = request(API + f"pulls/{int(pr['number'])}/reviews?per_page=100")
-    require(any(r['state'] == 'APPROVED' and r['commit_id'] == tip
-                and r['user']['id'] != pr['user']['id'] for r in reviews),
-            'missing approval on the reviewed head')
 
 
 def unique(pairs):
@@ -171,7 +168,7 @@ def guard(pr=False):
                 == [sha, before, pull['head']['sha']], 'unexpected Scoop PR merge tree')
     else:
         before, sha = context(os.environ, event)
-        reviewed(before, sha)
+        check_merged_pr(before, sha)
     paths = git('diff', '--no-renames', '--name-only', '-z', before, sha).decode().split('\0')[:-1]
     change = classify(paths, git('show', f'{before}:package.json'), git('show', f'{sha}:package.json'))
     if not change:
@@ -221,7 +218,7 @@ def verify(archive, source, target):
             require(item.name in expected and item.type == tarfile.REGTYPE
                     and item.offset_data == item.offset + 512 and item.mode == 0o644,
                     'unexpected, duplicate or unsafe archive entry')
-            require(tar.extractfile(item).read() == expected.pop(item.name), 'archive differs from reviewed tree')
+            require(tar.extractfile(item).read() == expected.pop(item.name), 'archive differs from merged tree')
         require(not expected and len(raw) >= tar.offset + 1024 and not any(raw[tar.offset:]),
                 'incomplete or trailing archive content')
     return digest(archive)
@@ -243,7 +240,7 @@ def published(versions, number, commit=None):
     require(isinstance(item, dict) and item.get('name') == PACKAGE and item.get('version') == number
             and isinstance(item.get('dist'), dict), 'wrong registry version or identity')
     # npm may omit gitHead for tarball publishes from a clean directory. Never
-    # substitute it for the original reviewed merge + artifact binding.
+    # substitute it for the original protected merge + artifact binding.
     if commit and 'gitHead' in item:
         require(item['gitHead'] == commit, 'registry commit conflict')
     integrity = item['dist'].get('integrity')
