@@ -4,10 +4,12 @@ One caller: `sassywares/pi-scoop`, package `@sassywares/pi-scoop`. No workspace
 checkout, sibling, shared version, maintainer session, publish token or secondary
 tag-triggered workflow is part of verification.
 
-**Status: offline proof only.** Public host delivery, a reviewed public SHA,
-activation of both pinned Scoop checks, required-check configuration and hosted
-run evidence are pending. The reusable workflow contains only read permissions.
-It cannot publish, tag, request OIDC or accept a production switch.
+**Status: read-only workflow verified; npm bootstrap complete.** The [qualifying
+run](https://github.com/sassywares/pi-scoop/actions/runs/53146841282) supplied
+Scoop’s first published archive, `0.1.1`. Its npm tarball matches the tested
+archive, and [`v0.1.1`](https://github.com/sassywares/pi-scoop/tree/v0.1.1)
+points to the qualifying merge. The reusable verifier still cannot publish,
+tag, or request OIDC. The unattended release path is not active.
 
 ## Local proof (no credentials or network)
 
@@ -27,40 +29,23 @@ trees, bumps, archives, digests and responses fail. A simulated failed tag
 blocks the next publish until repaired. Historical repair leaves latest unchanged.
 These tests do not run GitHub Actions, Pi, npm publish or GitHub writes.
 
-## Public delivery and read-only activation (pending)
+## Read-only baseline
 
-1. Only after authorization, start a **fresh branch from public origin/main**
-   in the verified `sassywares/pi-extensions` repo. Do not push a local
-   coordination branch, its ancestry, a workspace snapshot or private ledgers.
-   Copy only the reviewed `.github/workflows/release.yml`, `release/scoop.py`,
-   `release/test_scoop.py` and `release/README.md`. Inspect every outgoing
-   commit, path and resulting public tree. After review and merge, verify the
-   exact host commit is reachable on public main and record its full 40-hex SHA.
-2. In Scoop, ensure main already has the reviewed baseline manifest. Include
-   `test/verify.sh`, `test/smoke.mjs`, `.github/RELEASE.md` and the two
-   `.github/*.yml.in` templates. In a reviewed activation PR render
-   `.github/verify.yml.in` over `.github/workflows/verify.yml` and
-   `.github/release.yml.in` as `.github/workflows/release.yml`, replacing
-   `PUBLIC_REVIEWED_HOST_COMMIT` in both outputs with **the same verified SHA**.
-   Review the resulting diff and check the pins together on every update.
-   Do not install a template verbatim. No floating refs or inherited secrets.
-3. Protect Scoop main with an active default-branch ruleset with **no bypass
-   actors**, including administrators. Require a PR, an up-to-date branch and
-   the **verify** check from GitHub Actions (**Verify Scoop / verify**). The read-only job
-   checks the PR merge tree against the event base with the pinned policy
-   **before** product tests. Inspect CI changes carefully. An authorized
-   maintainer may merge their own PR after the required check passes; no
-   second reviewer is required. Never bypass protection, push directly or
-   force-push. The post-merge caller grants only contents and pull-requests read.
-4. Collect hosted evidence before considering production: public host SHA and
-   caller pins, the activation merge's internal skip, a qualifying protected
-   push with matching pre-smoke, post-smoke and inspected SRI, and a forced
-   bad-bump PR failing the required check without merging. Record run URLs,
-   attempts, merge SHAs, artifact ID, output decisions and actual permissions.
-   Confirm the active default-branch ruleset has no bypass actors. Verify the
-   required check's source and enforcement, protected merge, hosted job/host
-   context fields, artifact download and queue behavior.
-   No locally simulated result substitutes for these checks. Stop on any mismatch.
+Scoop’s [activation PR](https://github.com/sassywares/pi-scoop/pull/2) pinned
+the read-only host at `6ad401809932ac5d11a3bf4990080cfbc5f35621`. A
+[bad bump](https://github.com/sassywares/pi-scoop/actions/runs/53068663014/job/164330758276)
+failed before merge, an [internal merge](https://github.com/sassywares/pi-scoop/actions/runs/53071142052)
+skipped build and inspection, and the qualifying run above reached the dry-run
+publish decision. Keep the host’s `.github/workflows/release.yml` read-only.
+The product’s read-only release caller grants only contents and pull-requests
+read. Do not use it or its templates to activate production.
+
+Keep Scoop main under an active default-branch ruleset with **no bypass
+actors**, including administrators. Require a PR, an up-to-date branch and
+the **verify** check from GitHub Actions (**Verify Scoop / verify**). It checks
+the PR merge tree against the event base before product tests. Inspect CI and
+pin changes carefully. A solo maintainer can merge their own PR after required
+CI passes; no second reviewer, direct push, force push or bypass is needed.
 
 ## Workspace agent: one product PR, then observe
 
@@ -90,27 +75,86 @@ These tests do not run GitHub Actions, Pi, npm publish or GitHub writes.
   explicit matching 404s mean absence. A missing package allows a simulated
   first-publish decision, never an automated first write.
 
-## Production gate (separate authorization; not implemented by this workflow)
+## Production activation (separate authorization; pending)
 
-First publication needs authorized bootstrap with the exact verified archive,
-registry integrity confirmation and a matching lightweight tag on the release
-commit. Configure package-specific npm trusted publishing for the reviewed
-Scoop caller filename and protected-main environment on GitHub-hosted runners.
-Confirm package/repo ownership, tag protections, workflow review protections
-and absence of standing credentials.
+1. Deliver only the reviewed public host changes, including
+   `.github/workflows/publish-scoop.yml` and the matching `release/scoop.py`,
+   tests and runbook, from a **fresh branch off public origin/main** in
+   `sassywares/pi-extensions`. Inspect every commit, path and resulting tree.
+   Never push workspace ancestry, snapshots or private ledgers. After review
+   and merge record the exact 40-hex host commit reachable from public main.
+   Verify the existing read-only workflow is present at that commit.
+2. In **Scoop**, restrict the `npm-publish` environment to **only the main
+   branch**, no tags or other branches. Keep main protected as above. No
+   required environment reviewer or waiting for manual approval; no environment
+   secrets. Enforce an active `v*` tag ruleset prohibiting **updates and
+   deletions**, including by administrators and Actions, with **no bypass**.
+   Allow creation by the release job; do not grant it a bypass. Never move,
+   replace or delete a release tag.
+3. Verify ownership and the bootstrap pair. On npm configure the GitHub
+   trusted publisher for **@sassywares/pi-scoop**: owner/repo
+   `sassywares/pi-scoop`, workflow filename **`release.yml`** (the calling
+   workflow, not the host), environment **`npm-publish`**. Allow direct
+   **`npm publish`**, not **`npm dist-tag`**. No npm token, inherited secrets
+   or standing credentials. Saving these settings is not evidence of OIDC success.
+4. Only after authorization, merge an **internal-only** Scoop activation PR:
+   no shipped changes or version bump. Keep `.github/workflows/release.yml`
+   as the sole post-merge caller, on pushes to protected `main` only. Set
+   top-level `permissions: {}`. Its single call job uses
+   `sassywares/pi-extensions/.github/workflows/publish-scoop.yml@<reviewed-40-hex-SHA>`
+   with **contents: write, pull-requests: read, id-token: write** and nothing
+   else. No inputs, secrets or caller concurrency. Review the PR verifier's
+   host pin alongside the release pin; keep PR checks read-only. Do not
+   substitute a branch, tag, template placeholder or mutable action ref.
+5. Prove the activation on GitHub.com before merging a release. Record the
+   protected merge SHA, run URL and attempt, caller/host pins, actual job
+   permissions, guard and gate success and `eligible=false`. Build, inspect,
+   publish and tag must all skip, with **no artifact or deployment**. Confirm
+   the whole-run queue and context bindings below. Stop on any mismatch;
+   never weaken the guard to make a hosted run pass.
+6. Only after both trusted publishing setup and that hosted internal proof,
+   merge **one** reviewed qualifying Scoop change with its patch bump in the
+   same PR. Observe the unattended workflow, not a manual publish. Record
+   PR, merge SHA, run URL/attempt, decision, artifact ID, SRI, permissions,
+   environment and exactly one publication. Confirm the installed version,
+   npm latest, registry integrity, matching public tarball and lightweight
+   `v<version>` tag at that merge. A clean Pi install from the exact registry
+   version must expose both tools once. No other package participates.
 
-A future production caller must serialize the **whole** transaction and add
-separate least-privilege publish and tag jobs or reusable workflows downstream
-of successful eligible verification. Do not elevate this verifier. Bind
-`identity` to the caller's exact `repository:run_id:run_attempt:sha`, require
-the approved verifier pin, and consume only its `artifact_id`, `integrity`,
-`base`, `base_sha`, `target` and `decision` outputs. Never look up a latest run,
-accept caller-supplied replacement metadata or reuse a different attempt.
-Only publication may request OIDC; only tagging may write contents. No product
-checkout, install, hooks or scripts there. The offline-tested helpers recheck
-archive SRI for publish and re-read registry and tags before writes. Reconcile
-the PR, commit, workflow URL, version, SRI, npm latest, exact version integrity,
-lightweight tag target and fresh registry installation afterward.
+### Trust boundaries and hosted checks
+
+The caller grants a **ceiling**, not permissions to every runner. The production
+workflow queues the entire transaction separately from the verifier. Its
+relative `./.github/workflows/release.yml` call resolves at the **same host
+commit** without a second pin. Verification receives only contents and
+pull-requests read, never OIDC or write. The gate has no permissions.
+Only `publish` uses `npm-publish` and **contents: read, id-token: write**;
+only `tag` gets **contents: write**, with no OIDC. Both use fresh GitHub-hosted
+Ubuntu runners and only the pinned host helper, no product checkout, install,
+hooks or product scripts.
+
+Expect the original caller context throughout:
+`github.workflow_ref` = `sassywares/pi-scoop/.github/workflows/release.yml@refs/heads/main`
+and `github.workflow_sha` = the push SHA. In host jobs,
+`job.workflow_repository` = `sassywares/pi-extensions` and
+`job.workflow_sha` = the reviewed host SHA. Expect `job.workflow_ref` =
+`sassywares/pi-extensions/.github/workflows/publish-scoop.yml@<host-SHA>`
+in gate and writers, but
+`sassywares/pi-extensions/.github/workflows/release.yml@<host-SHA>`
+in the nested verifier. The hosted guard and gate check the two ref forms;
+local YAML checks cannot prove nested resolution, environment enforcement,
+artifact transfer or npm trust. Review the verifier’s existing artifact pins
+and runner runtime notices before rollout. The publisher uses the Node 24
+[download action](https://github.com/actions/download-artifact/releases/tag/v8.0.2)
+with a single ID and no cross-run token.
+
+Each writer rechecks the verifier’s exact `repository:run_id:run_attempt:sha`
+and single numeric artifact ID. Only `publish` downloads that same-run
+archive and rechecks its SRI. The 25-minute job includes up to 15 minutes
+of read-only polling after a successful publish. Tagging requires publish
+success, or an explicit `tag` / `done` recovery decision with publication
+skipped; never proceed after failure or cancellation. The tag helper checks
+registry state, public bytes and refs again before creating or confirming a tag.
 
 ## Stop and reconcile
 
@@ -124,9 +168,14 @@ lightweight tag target and fresh registry installation afterward.
   bypass CI or push a version-only patch. For an already released version,
   reconcile it first and prepare the next reviewed qualifying fix.
 - Preserve logs, merge SHA, attempt, artifact and SRI. Do not auto-retry an
-  uncertain request, move/delete tags or advance another package. Timeouts,
-  malformed responses, identity, integrity or commit conflicts, skew and a
-  tag without a package block progress. Wait for authoritative confirmation.
+  uncertain publish, move/delete tags or advance another package. npm can
+  accept a publish while the exact tarball still returns 404 during
+  [publish-time scanning](https://github.blog/changelog/2026-07-28-npm-publish-time-malware-scanning-and-dual-use-metadata/).
+  Scoop’s bootstrap took several minutes to become installable even after
+  the matching version appeared as `latest`. Confirm the public tarball’s
+  integrity before tagging. The privileged helper polls read-only after a
+  successful publish for up to 15 minutes; conflicts and malformed responses
+  stop immediately. On timeout, reconcile without issuing another publish.
 - A new write needs the exact base version as npm latest with valid package
   metadata and integrity, plus its lightweight tag pointing to the version's
   original release commit. A failed tag therefore blocks queued advancement.
@@ -141,6 +190,7 @@ lightweight tag target and fresh registry installation afterward.
   absent, verify the predecessor and absent target tag again before retrying.
 
 References: [GitHub workflow contexts](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts),
+[same-commit calls](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows),
 [reusable workflow configuration](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations),
 [queue semantics](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency),
 [Node 24.14.0 / npm 11.9.0](https://nodejs.org/en/blog/release/v24.14.0),

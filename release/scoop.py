@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -23,6 +24,8 @@ API = f'https://api.github.com/repos/{REPO}/'
 FILES = ('package.json', 'README.md', 'LICENSE', 'extensions/web-search.ts')
 SHA = r'[0-9a-f]{40}'
 LIMIT = 2 * 1024 * 1024
+METADATA_LIMIT = 16 * 1024 * 1024  # Allow room for the full npm version history.
+REQUEST_TIMEOUT = 20
 PACKUMENT = REGISTRY + '@sassywares%2fpi-scoop'
 TAG_URL = API + 'git/ref/tags/v'
 MISSING = object()
@@ -45,23 +48,48 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def request(url, data=None):
+def open_response(request, budget):
+    opener = build_opener(NoRedirect)
+    timeout = min(REQUEST_TIMEOUT, budget()) if budget else REQUEST_TIMEOUT
+    return opener.open(request, timeout=timeout)
+
+
+def read_bounded(response, limit, reason, budget):
+    if budget:
+        budget()
+    body = response.read(limit + 1)
+    if budget:
+        budget()
+    require(len(body) <= limit, reason)
+    return body
+
+
+def read_json(response, budget):
+    body = read_bounded(response, METADATA_LIMIT, 'oversized API response', budget)
+    # Unlike an unbounded read, read(n) can return short on premature EOF.
+    length = response.headers.get('Content-Length')
+    require(length is None or int(length) == len(body), 'incomplete API response')
+    return json.loads(body, object_pairs_hook=unique)
+
+
+def request(url, data=None, *, budget=None):
     github = url.startswith(API)
     headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN']} if github else {}
     body = json.dumps(data).encode() if data else None
     if data:
         headers['Content-Type'] = 'application/json'
     try:
-        with build_opener(NoRedirect).open(Request(url, body, headers), timeout=20) as response:
+        with open_response(Request(url, body, headers), budget) as response:
             require(not response.headers.get('Link'), 'ambiguous paginated API result')
             require(response.status == (201 if data else 200), 'unexpected API status')
-            result = json.load(response, object_pairs_hook=unique)
+            result = read_json(response, budget)
             require(isinstance(result, (dict, list)), 'malformed API response')
             return result
     except HTTPError as error:
         # Only a definitive missing ref / package counts as absence.
         if error.code == 404 and not data and error.url == url:
-            message = json.load(error, object_pairs_hook=unique)
+            with error:
+                message = read_json(error, budget)
             if isinstance(message, dict):
                 if url.startswith(TAG_URL) and message.get('message') == 'Not Found':
                     return MISSING
@@ -248,7 +276,7 @@ def published(versions, number, commit=None):
     return integrity
 
 
-def decide(registry, tag, sha, base, base_sha, target, integrity, dry):
+def decide(registry, tag, sha, base, base_sha, target, integrity, dry, *, budget=None):
     if tag is not MISSING:
         check_tag(tag, target, sha)
     if registry is MISSING:
@@ -268,8 +296,57 @@ def decide(registry, tag, sha, base, base_sha, target, integrity, dry):
         return 'tag' if tag is MISSING else 'done'
     require(tag is MISSING and latest == base, 'registry/tag version skew')
     published(versions, base, base_sha)
-    check_tag(request(TAG_URL + base), base, base_sha)
+    check_tag(request(TAG_URL + base, budget=budget), base, base_sha)
     return 'publish'
+
+
+def installable(number, integrity, *, budget=None):
+    # Never follow a registry-supplied dist.tarball URL or send GitHub credentials.
+    version(number)
+    url = f'{REGISTRY}{PACKAGE}/-/pi-scoop-{number}.tgz'
+
+    def bounded(response):
+        return read_bounded(response, LIMIT, 'oversized registry response', budget)
+
+    try:
+        with open_response(Request(url), budget) as response:
+            require(response.status == 200, 'unexpected tarball status')
+            archive = bounded(response)
+    except HTTPError as error:
+        if error.code == 404 and error.url == url:
+            with error:
+                if json.loads(bounded(error), object_pairs_hook=unique) == {'error': 'Not found'}:
+                    return False
+        raise
+    require(digest(archive) == integrity, 'public tarball integrity conflict')
+    return True
+
+
+def wait_for_publication(state, target, integrity):
+    """Start reads and accept success only before a 15-minute monotonic deadline.
+
+    Each request uses the smaller of 20 seconds and the remaining budget as
+    its socket timeout, not a wall-clock cap on in-flight work.
+    """
+    # Only after npm succeeded: a valid predecessor-only state or a scoped
+    # tarball 404 can be transient while npm scans. Never retry a write.
+    deadline = time.monotonic() + 15 * 60
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError(f'{PACKAGE}@{target} not installable; reconcile manually')
+        return seconds
+
+    delay = 5
+    while True:
+        remaining()
+        ready = state(remaining) != 'publish' and installable(target, integrity, budget=remaining)
+        seconds = remaining()
+        if ready:
+            return
+        time.sleep(min(delay, seconds))
+        delay = min(2 * delay, 60)
 
 
 def reconcile(action):
@@ -292,10 +369,10 @@ def reconcile(action):
         integrity = env['INTEGRITY']
         check_integrity(integrity)
 
-    def state():
-        registry = request(PACKUMENT)
-        tag = request(TAG_URL + target)
-        return decide(registry, tag, sha, base, base_sha, target, integrity, dry)
+    def state(budget=None):
+        registry = request(PACKUMENT, budget=budget)
+        tag = request(TAG_URL + target, budget=budget)
+        return decide(registry, tag, sha, base, base_sha, target, integrity, dry, budget=budget)
 
     decision = state()
     if action == 'inspect':
@@ -309,9 +386,9 @@ def reconcile(action):
             subprocess.run(['npm', 'publish', str(path), '--ignore-scripts', '--provenance',
                             '--registry=' + REGISTRY, '--access=public', '--fetch-retries=0'],
                            cwd=clean, check=True)
-        require(state() in ('tag', 'done'), 'unconfirmed publication; reconcile manually')
+        wait_for_publication(state, target, integrity)
     elif action == 'tag':
-        require(decision != 'publish', 'cannot tag unconfirmed release')
+        require(decision != 'publish' and installable(target, integrity), 'cannot tag unconfirmed release')
         if decision == 'tag':
             created = request(API + 'git/refs', {'ref': f'refs/tags/v{target}', 'sha': sha})
             check_tag(created, target, sha)

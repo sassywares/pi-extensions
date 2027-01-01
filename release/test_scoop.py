@@ -38,6 +38,23 @@ class Responses(unittest.TestCase):
                     with self.assertRaises(HTTPError):
                         scoop.request(url)
 
+    def test_tarball_errors_are_not_absence(self):
+        url = 'https://registry.npmjs.org/@sassywares/pi-scoop/-/pi-scoop-1.2.3.tgz'
+        missing = b'{"error":"Not found"}'
+        with patch.object(scoop, 'build_opener') as opener:
+            for endpoint, status, body in [(url, 404, b'{}'), (url + '?wrong', 404, missing),
+                                           (url, 503, missing), (url, 302, missing)]:
+                opener.return_value.open.side_effect = HTTPError(endpoint, status, '', {}, io.BytesIO(body))
+                with self.subTest(endpoint=endpoint, status=status), self.assertRaises(HTTPError):
+                    scoop.installable('1.2.3', scoop.digest(b''))
+            opener.return_value.open.side_effect = None
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'x' * (scoop.LIMIT + 1)
+            with self.assertRaisesRegex(ValueError, 'oversized'):
+                scoop.installable('1.2.3', scoop.digest(b''))
+            response.read.assert_called_once_with(scoop.LIMIT + 1)
+
     def test_malformed_success_is_not_absence(self):
         with patch.object(scoop, 'build_opener') as opener, patch.dict(os.environ, GH_TOKEN='fixture'):
             response = MagicMock(status=200, headers={})
@@ -50,6 +67,83 @@ class Responses(unittest.TestCase):
             response.read.return_value = b'{}'
             with self.assertRaisesRegex(ValueError, 'status'):
                 scoop.request(scoop.PACKUMENT)
+
+    def test_metadata_reads_are_bounded_even_for_missing_responses(self):
+        limit = 64
+        with patch.object(scoop, 'build_opener') as opener, patch.object(scoop, 'METADATA_LIMIT', limit), \
+                patch.dict(os.environ, GH_TOKEN='fixture'):
+            open_request = opener.return_value.open
+            response = MagicMock(status=200, headers={})
+            open_request.return_value.__enter__.return_value = response
+            response.read.return_value = b'{}'.ljust(limit)
+            self.assertEqual(scoop.request(scoop.PACKUMENT), {})
+            response.read.assert_called_once_with(limit + 1)
+            response.read.return_value = b'{}'.ljust(limit + 1)
+            with self.assertRaisesRegex(ValueError, 'oversized API response'):
+                scoop.request(scoop.PACKUMENT)
+            for url, body in [(scoop.PACKUMENT, b'{"error":"Not found"}'),
+                              (scoop.TAG_URL + '1.2.3', b'{"message":"Not Found"}')]:
+                for payload, headers, reason in [(body.ljust(limit + 1), {}, 'oversized'),
+                                                 (body, {'Content-Length': str(len(body) + 1)}, 'incomplete')]:
+                    stream = io.BytesIO(payload)
+                    stream.read = MagicMock(wraps=stream.read)
+                    open_request.side_effect = HTTPError(url, 404, '', headers, stream)
+                    with self.subTest(url=url, reason=reason), self.assertRaisesRegex(ValueError, reason):
+                        scoop.request(url)
+                    stream.read.assert_called_once_with(limit + 1)
+
+    def test_poll_does_not_open_next_metadata_read_at_deadline(self):
+        elapsed = 0
+
+        def state(budget):
+            nonlocal elapsed
+            elapsed = 889
+            scoop.request(scoop.PACKUMENT, budget=budget)
+            scoop.request(scoop.TAG_URL + '1.2.3', budget=budget)
+            return 'tag'
+
+        def finish_response(*args):
+            nonlocal elapsed
+            elapsed = 900
+
+        with patch.object(scoop, 'build_opener') as opener, patch.dict(os.environ, GH_TOKEN='fixture'), \
+                patch.object(scoop.time, 'monotonic', side_effect=lambda: elapsed), \
+                patch.object(scoop.time, 'sleep') as sleep:
+            open_request = opener.return_value.open
+            context = open_request.return_value
+            context.__enter__.return_value = MagicMock(status=200, headers={}, **{'read.return_value': b'{}'})
+            context.__exit__.side_effect = finish_response
+            with self.assertRaisesRegex(TimeoutError, 'reconcile manually'):
+                scoop.wait_for_publication(state, '1.2.3', scoop.digest(b''))
+            self.assertEqual(open_request.call_count, 1)
+            self.assertEqual(open_request.call_args.kwargs['timeout'], 11)
+            sleep.assert_not_called()
+
+    def test_poll_rejects_valid_tarball_completed_after_deadline(self):
+        elapsed = 0
+        archive = b'valid archive'
+
+        def state(budget):
+            nonlocal elapsed
+            elapsed = 897
+            return 'tag'
+
+        def finish_response(*args):
+            nonlocal elapsed
+            elapsed = 901
+
+        with patch.object(scoop, 'build_opener') as opener, \
+                patch.object(scoop.time, 'monotonic', side_effect=lambda: elapsed), \
+                patch.object(scoop.time, 'sleep') as sleep:
+            open_request = opener.return_value.open
+            context = open_request.return_value
+            context.__enter__.return_value = MagicMock(status=200, **{'read.return_value': archive})
+            context.__exit__.side_effect = finish_response
+            with self.assertRaisesRegex(TimeoutError, 'reconcile manually'):
+                scoop.wait_for_publication(state, '1.2.3', scoop.digest(archive))
+            self.assertEqual(open_request.call_count, 1)
+            self.assertEqual(open_request.call_args.kwargs['timeout'], 3)
+            sleep.assert_not_called()
 
 
 class Release(unittest.TestCase):
@@ -71,7 +165,8 @@ class Release(unittest.TestCase):
         cls.data = cls.archive.read_bytes()
         following = cls.files | {'package.json': json.dumps(pkg | {'version': cls.next}).encode(),
                                  'README.md': b'Next release\n'}
-        _, cls.next_integrity = cls.pack(cls.root / 'next', following, cls.next)
+        next_archive, cls.next_integrity = cls.pack(cls.root / 'next', following, cls.next)
+        cls.next_data = next_archive.read_bytes()
 
     @staticmethod
     def pack(directory, files, target):
@@ -113,6 +208,29 @@ class Release(unittest.TestCase):
         self.enterContext(patch.object(scoop, 'request', self.request))
         self.enterContext(patch.object(scoop, 'output', lambda **kw: self.outputs.update(kw)))
         self.npm = self.enterContext(patch.object(subprocess, 'run', side_effect=AssertionError('unexpected command')))
+        self.opener = self.enterContext(patch.object(scoop, 'build_opener'))
+        self.download = self.opener.return_value.open
+        self.download.side_effect = self.tarball
+        self.sleep = self.enterContext(patch.object(scoop.time, 'sleep', side_effect=AssertionError('unexpected wait')))
+        self.fail_tag = False
+
+    def tarball(self, request, timeout):
+        number = os.environ['TARGET']
+        self.assertEqual(request.full_url, f'https://registry.npmjs.org/@sassywares/pi-scoop/-/pi-scoop-{number}.tgz')
+        self.assertEqual(request.get_method(), 'GET')
+        self.assertFalse(request.header_items())
+        response = io.BytesIO({self.target: self.data, self.next: self.next_data}[number])
+        response.status = 200
+        return response
+
+    def pending(self, request, timeout):
+        raise HTTPError(request.full_url, 404, '', {}, io.BytesIO(b'{"error":"Not found"}'))
+
+    def simulate_publish(self, *args, **kwargs):
+        number = os.environ['TARGET']
+        self.assertNotIn(number, self.versions)
+        self.versions[number] = published(number, os.environ['INTEGRITY'], os.environ['GITHUB_SHA'])
+        self.registry['dist-tags']['latest'] = number
 
     def git(self, cmd, *args):
         if cmd == 'rev-list':
@@ -128,7 +246,9 @@ class Release(unittest.TestCase):
         rev, path = args[0].split(':')
         return self.old if rev in (BEFORE, BASE_SHA) else self.new[path]
 
-    def request(self, url, data=None):
+    def request(self, url, data=None, *, budget=None):
+        if budget:
+            budget()
         if data:
             self.assertEqual(url, scoop.API + 'git/refs')
             number = data['ref'].removeprefix('refs/tags/v')
@@ -291,14 +411,76 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             self.dry_run()
 
-    def test_publish_tag_failure_blocks_queue_then_repair_and_advance(self):
-        def simulate_publish(*args, **kwargs):
-            number = os.environ['TARGET']
-            self.assertNotIn(number, self.versions)
-            self.versions[number] = published(number, os.environ['INTEGRITY'], os.environ['GITHUB_SHA'])
-            self.registry['dist-tags']['latest'] = number
+    def test_success_waits_for_metadata_then_public_bytes_without_republishing(self):
+        os.environ.update(PUBLISH='true', DECISION='publish', GH_TOKEN='fixture')
+        self.npm.side_effect = None
 
-        self.npm.side_effect = simulate_publish
+        def advance(delay):
+            if self.target not in self.versions:
+                self.download.assert_not_called()
+                self.simulate_publish()
+                self.versions[self.target]['dist']['tarball'] = 'https://untrusted.invalid/archive'
+            else:
+                self.download.side_effect = self.tarball
+
+        self.sleep.side_effect = advance
+        self.download.side_effect = self.pending
+        scoop.reconcile('publish')
+        self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [5, 10])
+        self.assertEqual(self.download.call_count, 2)
+        self.assertNotIn(self.target, self.tags)
+        scoop.reconcile('tag')
+        self.assertEqual(self.download.call_count, 3)
+        self.opener.assert_called_with(scoop.NoRedirect)
+        self.assertEqual(self.tags[self.target], ref(self.target, SHA))
+        self.npm.assert_called_once()
+
+    def test_pending_archive_times_out_then_recovery_still_requires_bytes(self):
+        os.environ.update(PUBLISH='true', DECISION='publish')
+        self.npm.side_effect = self.simulate_publish
+        elapsed = 0
+
+        def pending(request, timeout):
+            self.assertLess(elapsed, 900)
+            self.assertEqual(timeout, min(20, 900 - elapsed))
+            return self.pending(request, timeout)
+
+        self.download.side_effect = pending
+
+        def advance(delay):
+            nonlocal elapsed
+            self.assertTrue(0 < delay <= 60)
+            elapsed += delay
+            self.assertLessEqual(elapsed, 900)
+
+        self.sleep.side_effect = advance
+        with patch.object(scoop.time, 'monotonic', side_effect=lambda: elapsed), \
+                self.assertRaisesRegex(TimeoutError, 'reconcile manually'):
+            scoop.reconcile('publish')
+        self.assertEqual(elapsed, 900)
+        self.download.side_effect = self.pending
+        scoop.reconcile('publish')
+        with self.assertRaisesRegex(ValueError, 'unconfirmed'):
+            scoop.reconcile('tag')
+        self.assertNotIn(self.target, self.tags)
+        self.download.side_effect = self.tarball
+        scoop.reconcile('tag')
+        self.assertEqual(self.tags[self.target], ref(self.target, SHA))
+        self.npm.assert_called_once()
+
+    def test_wrong_public_bytes_fail_immediately_in_publish_and_tag(self):
+        os.environ.update(PUBLISH='true', DECISION='publish')
+        self.npm.side_effect = self.simulate_publish
+        self.data = b'wrong bytes'
+        for action in ('publish', 'tag'):
+            with self.assertRaisesRegex(ValueError, 'tarball integrity conflict'):
+                scoop.reconcile(action)
+        self.assertNotIn(self.target, self.tags)
+        self.npm.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_publish_tag_failure_blocks_queue_then_repair_and_advance(self):
+        self.npm.side_effect = self.simulate_publish
         self.assertEqual(self.dry_run(), 'publish')
         os.environ.update(PUBLISH='true', DECISION='publish')
         scoop.reconcile('publish')
