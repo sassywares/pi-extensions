@@ -1,0 +1,126 @@
+name: Publish Scoop release
+on:
+  workflow_call:
+permissions: {}
+concurrency:
+  group: publish-scoop-${{ github.repository }}
+  queue: max
+
+jobs:
+  verify:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/release.yml
+
+  gate:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # Also run first in each writer: a partial rerun can reuse old job outputs.
+      - &bind
+        name: Bind verifier outputs to this caller, host pin and attempt
+        env:
+          HOST_REPO: ${{ job.workflow_repository }}
+          HOST_REF: ${{ job.workflow_ref }}
+          HOST_SHA: ${{ job.workflow_sha }}
+          PROTECTED: ${{ github.ref_protected }}
+          ELIGIBLE: ${{ needs.verify.outputs.eligible }}
+          IDENTITY: ${{ needs.verify.outputs.identity }}
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact_id }}
+          DECISION: ${{ needs.verify.outputs.decision }}
+          BASE: ${{ needs.verify.outputs.base }}
+          BASE_SHA: ${{ needs.verify.outputs.base_sha }}
+          TARGET: ${{ needs.verify.outputs.target }}
+          INTEGRITY: ${{ needs.verify.outputs.integrity }}
+        run: |
+          python3 -I - <<'PY'
+          import os, re
+          e = os.environ
+          repo = 'sassywares/pi-scoop'
+          host = 'sassywares/pi-extensions'
+          if not (e['GITHUB_REPOSITORY'] == repo and e['GITHUB_EVENT_NAME'] == 'push'
+                  and e['GITHUB_REF'] == 'refs/heads/main' and e['PROTECTED'] == 'true'
+                  and e['GITHUB_WORKFLOW_REF'] == f'{repo}/.github/workflows/release.yml@refs/heads/main'
+                  and e['GITHUB_WORKFLOW_SHA'] == e['GITHUB_SHA']):
+              raise SystemExit('expected protected Scoop main caller')
+          if not (e['HOST_REPO'] == host and re.fullmatch('[0-9a-f]{40}', e['HOST_SHA'])
+                  and e['HOST_REF'] == f"{host}/.github/workflows/publish-scoop.yml@{e['HOST_SHA']}"):
+              raise SystemExit('expected SHA-pinned production host')
+          metadata = [e[k] for k in ('BASE', 'BASE_SHA', 'TARGET', 'INTEGRITY')]
+          if e['ELIGIBLE'] == 'false':
+              # The internal guard skips inspect, so its workflow outputs are empty.
+              if any(metadata + [e['IDENTITY'], e['ARTIFACT_ID'], e['DECISION']]):
+                  raise SystemExit('unexpected internal-only outputs')
+              print('internal-only: no publication or tag')
+          else:
+              expected = ':'.join(e[k] for k in ('GITHUB_REPOSITORY', 'GITHUB_RUN_ID',
+                                                  'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA'))
+              if not (e['ELIGIBLE'] == 'true' and e['IDENTITY'] == expected and all(metadata)
+                      and e['DECISION'] in ('publish', 'tag', 'done')
+                      and re.fullmatch('[1-9][0-9]{0,15}', e['ARTIFACT_ID'])
+                      and int(e['ARTIFACT_ID']) < 2**53):
+                  raise SystemExit('invalid verifier outputs or stale attempt; rerun all jobs')
+          PY
+
+  publish:
+    needs: [verify, gate]
+    if: needs.verify.outputs.eligible == 'true' && needs.verify.outputs.decision == 'publish'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *bind
+      - &host
+        name: Load only the trusted helper at this workflow's commit
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: host
+          sparse-checkout: /release/scoop.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact_id }}
+          path: ${{ runner.temp }}/bundle
+          digest-mismatch: error
+      - name: Publish verified archive once and wait for registry installability
+        env: &release
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.verify.outputs.base }}
+          BASE_SHA: ${{ needs.verify.outputs.base_sha }}
+          TARGET: ${{ needs.verify.outputs.target }}
+          INTEGRITY: ${{ needs.verify.outputs.integrity }}
+          DECISION: ${{ needs.verify.outputs.decision }}
+          PUBLISH: 'true'
+        run: python3 -I host/release/scoop.py publish
+
+  tag:
+    needs: [verify, gate, publish]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.gate.result == 'success' &&
+      needs.verify.outputs.eligible == 'true' &&
+      ((needs.verify.outputs.decision == 'publish' && needs.publish.result == 'success') ||
+       ((needs.verify.outputs.decision == 'tag' || needs.verify.outputs.decision == 'done') &&
+        needs.publish.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - *bind
+      - *host
+      - name: Create missing lightweight tag or confirm existing release
+        env: *release
+        run: python3 -I host/release/scoop.py tag
