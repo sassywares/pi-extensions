@@ -11,10 +11,9 @@ instructions and a reusable release workflow.
 
 ## Releases
 
-Release automation is not wired up yet. The plan is to include the version
-bump in the product’s reviewed pull request. Once all required checks pass and
-approvals are in, the PR will auto-merge. A qualifying merge will release only
-that product.
+Scoop’s [release runbook](release/README.md) covers the versioned PR,
+read-only pack checks, and the pinned reusable workflow. Local dry runs are
+not publication: public host delivery and npm activation are separate gates.
 
 ## Migration
 

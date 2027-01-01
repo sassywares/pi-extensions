@@ -68,7 +68,8 @@ build, not while writing the build:
 
 - Keep products in separate repositories. Use `pi-` for repo names, clone
   directories, and future npm package names (`pi-scoop`), not product names (Scoop).
-- The `sassywares/pi-extensions` mirror will host shared instructions and the
-  release workflow. Release automation is not active yet.
+- Follow `release/README.md` for Scoop’s versioned PR, merge observation and
+  reconciliation. The shared workflow is not active until reviewed public
+  delivery and caller pinning; production publishing is a separate approval.
 - Copy first. Leave existing clones, legacy Pi configuration, and active historical
   packages in place. Do not switch until the replacement is fully verified.
