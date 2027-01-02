@@ -1,7 +1,7 @@
 # Omit settings to inherit. Use config explain for current sources.
 scope: workspace
 git: {"repo":"workspace","remote":"https://github.com/sassywares/pi-extensions.git"}
-repos: {"pi-scoop":"main"}
+repos: {"pi-scoop":"main","pi-pinkshift":"main"}
 commit: {"branch":"new"}
 pr: {"merge":true}
 # Example override:
