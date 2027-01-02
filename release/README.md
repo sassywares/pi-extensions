@@ -4,8 +4,17 @@ One caller: `sassywares/pi-scoop`, package `@sassywares/pi-scoop`. No workspace
 checkout, sibling, shared version, maintainer session, publish token or secondary
 tag-triggered workflow is part of verification.
 
-**Status: npm bootstrap complete; unattended publication not yet proven.** The [qualifying
-run](https://github.com/sassywares/pi-scoop/actions/runs/53146841282) supplied
+**Status: unattended publication verified for Scoop `0.1.3`.** After
+[Scoop PR #7](https://github.com/sassywares/pi-scoop/pull/7) merged,
+[run 53178668582](https://github.com/sassywares/pi-scoop/actions/runs/53178668582)
+published once on attempt 1 via `npm-publish` with GitHub Actions provenance.
+The public npm tarball matched the verified artifact (`18416763182`) by
+SHA-512. The separate tag job created
+[`v0.1.3`](https://github.com/sassywares/pi-scoop/tree/v0.1.3) at the merge
+commit `4bcaf6c2b2f36e9f19d45bc8d71ed1d832c5d865`. npm `latest` was
+`0.1.3` and a fresh isolated Pi install from npm registered both tools once.
+
+The [bootstrap run](https://github.com/sassywares/pi-scoop/actions/runs/53146841282) supplied
 Scoop’s first published archive, `0.1.1`. Its npm tarball matches the tested
 archive, and [`v0.1.1`](https://github.com/sassywares/pi-scoop/tree/v0.1.1)
 points to the qualifying merge. The reusable verifier still cannot publish,
@@ -36,7 +45,7 @@ Scoop’s [activation PR](https://github.com/sassywares/pi-scoop/pull/2) pinned
 the read-only host at `6ad401809932ac5d11a3bf4990080cfbc5f35621`. A
 [bad bump](https://github.com/sassywares/pi-scoop/actions/runs/53068663014/job/164330758276)
 failed before merge, an [internal merge](https://github.com/sassywares/pi-scoop/actions/runs/53071142052)
-skipped build and inspection, and the qualifying run above reached the dry-run
+skipped build and inspection, and the bootstrap run above reached the dry-run
 publish decision. Keep the host’s `.github/workflows/release.yml` read-only.
 The product’s read-only release caller grants only contents and pull-requests
 read. Do not use it or its templates to activate production.
@@ -76,7 +85,11 @@ CI passes; no second reviewer, direct push, force push or bypass is needed.
   explicit matching 404s mean absence. A missing package allows a simulated
   first-publish decision, never an automated first write.
 
-## Production activation (separate authorization required)
+## Production activation (completed with separate authorization)
+
+The [internal activation run](https://github.com/sassywares/pi-scoop/actions/runs/53163144430)
+skipped both writers and produced no artifact or deployment. The activation
+steps below document the original setup and checks.
 
 1. Deliver only the reviewed public host changes, including
    `.github/workflows/publish-scoop.yml` and the matching `release/scoop.py`,
@@ -123,7 +136,7 @@ CI passes; no second reviewer, direct push, force push or bypass is needed.
    `v<version>` tag at that merge. A clean Pi install from the exact registry
    version must expose both tools once. No other package participates.
 
-### Approved one-time recovery: leave 0.1.2 unpublished
+### Completed one-time recovery: 0.1.2 remains unpublished and untagged
 
 [Attempt 1](https://github.com/sassywares/pi-scoop/actions/runs/53163629510/attempts/1)
 for `72ff0eb2fdee30e2b1e1c7f6be04a3c57ae0c065` stopped on npm’s
@@ -132,18 +145,19 @@ in inspection. Both writers skipped; no deployment occurred. Only the exact
 Scoop stub with `stub: true` and valid SHA-512 integrity is excluded from
 stable version ordering. It cannot be `latest` or replace the bootstrap.
 
-Do not retry that run, publish `0.1.2` or create `v0.1.2`. The original standalone
-internal activation proof still applies because the wrapper is unchanged.
-After the host fix merges, **one qualifying Scoop PR** may update both pins
-to that same merged host SHA and include the shipped change and `0.1.3`
-patch bump. Follow step 6; no manual publication.
+**Do not retry that run, publish `0.1.2` or create `v0.1.2`.** The original
+internal activation proof remained valid because the wrapper was unchanged.
+After the [host fix](https://github.com/sassywares/pi-extensions/pull/4)
+merged, Scoop PR #7 updated both pins to
+`f215cddf7169e2642025efcab99650c4af1b779b` alongside the shipped change
+and `0.1.3` patch bump. The unattended run above completed step 6.
 
 The PR guard accepts only `0.1.3` for a qualifying change from `0.1.2`.
 At and after merge, recovery must use that exact `0.1.2` release commit and
 requires `0.1.2` absent from npm versions and dist-tag values and an explicit
 404 for `v0.1.2`. The pinned `0.1.1` package integrity and original merge tag
 must still match, including during tag repair. Only a new publication requires
-`latest` to remain `0.1.1`. After `v0.1.3` is confirmed, subsequent releases
+`latest` to remain `0.1.1`. With `v0.1.3` confirmed, subsequent releases
 follow normal predecessor policy.
 
 ### Trust boundaries and hosted checks
